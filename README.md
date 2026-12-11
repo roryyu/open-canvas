@@ -20,12 +20,14 @@
 ## 这个 alpha 版本目前已经支持
 
 - 画布列表页和 studio 页面，studio 现在运行的是从主应用抽离出来的真实 `CanvasStudioShell`
-- 共享 canvas 图模型中的 note、text、image、video 和 audio 节点类型
+- 共享 canvas 图模型中的 note、text、image、video、audio 和 film（影片）节点类型
 - 通过本地 BYOK 设置表单支持 `Cyberbara`、`OpenRouter` 和 `Replicate`
 - 基于磁盘 JSON 文件的多画布本地持久化
-- JSON 导出和导入
+- JSON 导出和导入（中文标题保留原样作为文件名）
 - 自动把上游节点输出注入下游执行
-- 支持通过 Cyberbara 或自定义存储上传 image/video 节点资源
+- 支持通过 Cyberbara 或自定义存储上传 image/video 节点资源；audio 节点通过 S3 兼容存储上传
+- 本地模板：把画布发布成模板、生成分享链接、从链接复制成新画布
+- 影片节点：把上游素材剪成成片（见「影片剪辑」）
 
 ## Provider 模型
 
@@ -82,6 +84,77 @@ STORAGE_S3_PATH_PREFIX=uploads
 
 你可以在列表页或 studio 内的 `Canvases` 对话框中创建、重命名、删除和打开多个画布。导出功能在 studio 页面里。导入功能在列表页和 studio 页面里都可用。
 
+## 业务流程
+
+一次完整的创作链路：
+
+```
+列表页 新建/导入画布
+  → studio 加节点（note / text / image / video / audio / film）
+  → 连线：上游输出自动成为下游输入
+  → 生成类节点： Providers 里的 Key → execute → 轮询 run → 产物回填节点
+  → 上传类节点： image/video 走 Cyberbara 或 S3；audio 走 S3
+  → film 节点：素材铺轨 → 内嵌 OpenFilm Studio 剪辑 → 渲染成片 → 成片可继续接下游 video 节点
+  → 自动保存（revision 乐观锁，冲突自动 rebase）
+  → 导出 JSON / 发布为本地模板 → 分享链接 → 复制成新画布
+```
+
+关键约定：
+
+- **执行同构**：所有节点都是 `execute` 起跑 + `runs/{id}` 轮询；生成类走提供方，影片类走本地引擎，前端不区分。
+- **版本一致**：图谱保存带 `revision`；服务端写过的变更（节点产物、影片项目引用）连同新 revision 一起回填，避免多余冲突。
+- **节点实例归属**：影片项目目录按「画布 + 节点」归属；复制/粘贴节点、发布模板都会清掉项目引用，副本重新建项目，不会两个节点写同一份剪辑。
+- **模板快照**：发布时去掉运行态（status / runId / 导出作业），保留素材与产物；同一画布重复发布沿用原分享键。
+
+## 影片剪辑（OpenFilm 引擎）
+
+画布新增 `film`（影片）节点：把上游的图片、视频、音频节点剪成一段成片。生成类节点照旧走 BYOK 提供方，影片节点走本机的 OpenFilm Studio，两条链路互不影响。
+
+### 分层
+
+```
+shared/lib/film/            契约与纯函数（前后端共用，可单测）
+  types.ts                  DTO：项目引用、时间线、导出作业
+  timeline.ts               film.html 读侧映射 + 素材铺轨 ops
+  material.ts               媒体地址 → 项目内相对路径
+shared/lib/canvas/
+  film-execution.ts         影片节点描述符：按画布位置收上游素材
+shared/services/canvas/
+  local-film-runner.ts      执行链路：execute 起跑 + query 轮询（与生成节点同构）
+lib/film/                   引擎适配层（Node-only，唯一认识 Studio 协议的地方）
+  config.ts                 引擎位置、端口、工作区
+  engine.ts                 进程生命周期 + 带密钥的 HTTP 客户端
+  projects.ts               项目目录、素材导入、film.html 读写
+  exports.ts                导出作业
+app/api/film/               session / timeline / media 三个路由
+shared/blocks/film/         节点面板 + 内嵌剪辑器
+```
+
+约束：`lib/film` 之外不出现 Studio 的路由与字段；前端只消费 `shared/lib/film` 的 DTO；open-canvas 不 import openfilm 的代码，引擎始终是独立进程。
+
+### 引擎前提
+
+```bash
+cd ../openfilm/packages/openfilm
+npm install        # 安装依赖并自动构建 Studio 界面（studio/ui/dist）
+```
+
+还需要本机 `ffmpeg` / `ffprobe`，以及 Playwright 的 Chromium（`npx playwright install chromium`）。首次打开剪辑器时引擎会自动后台启动，一台机器一个实例。
+
+可选环境变量见 `.env.example`：`OPENFILM_SOURCE`、`OPENFILM_HOME`、`OPENFILM_STUDIO_PORT`、`FILM_WORKSPACE_ROOT`，全部留空即用默认值。
+
+### 数据落点
+
+- 一个影片节点一个项目目录：`data/films/<canvasId>/<nodeId>/`，内含 `film.html`、`assets/`、`renders/`
+- 素材按节点 id 落盘（`assets/<nodeId>.<ext>`），重复导入覆盖同名文件，时间线引用不变
+- 铺轨是幂等的：已存在的片段不重复插入，用户在剪辑器里剪好的时间线不会被覆盖
+- 成片写进项目的 `renders/`，画布通过 `/api/film/media` 取流播放（支持 Range）
+- 编辑器地址带启动密钥，只在会话应答里出现，不写进画布图谱
+
+### 边界
+
+影片引擎依赖本机进程、文件系统、Chromium 与 ffmpeg，因此 `film` 节点只在 Node 运行时可用；Cloudflare 部署（`cf:deploy`）下打开剪辑器会明确报引擎不可用，其余节点不受影响。
+
 ## 本地运行
 
 ```bash
@@ -136,12 +209,15 @@ Canvas 会套用以下规则：
 
 - 没有 auth 或多用户同步
 - 没有带鉴权或多租户的托管存储工作流
-- 没有模板库
-- 没有分享链接
+- 模板与分享链接只在本机有效（存在本地 JSON 里）；跨机器分享请用 JSON 导出/导入
+- 没有公开的模板库（只能逐个分享链接）
+- audio 节点只支持上传：本地壳没有音频生成提供方，生成入口已置灰并说明原因
 - 没有执行队列
 - 还没有基于模型 schema 动态生成 provider 表单
 - 还没有 model catalog
 - Cyberbara text 目前仍依赖主产品栈使用的 Gemini 3 Flash endpoint，而不是公开媒体 API
+- `/api/media/proxy` 不限制目标 host（为了播放任意 BYOK 远端媒体）；公网部署时请自行加白名单或反代限制
+- 旧壳遗留代码未被任何路由使用：`components/canvas-app.tsx`、`/api/execute`、`/api/uploads/*`（保留作参考，不影响当前流程）
 
 ## 拆分路线图
 
@@ -202,12 +278,14 @@ The goal is straightforward:
 ## What this alpha already does
 
 - a canvas list page plus a studio page that now runs the real `CanvasStudioShell` extracted from the main app
-- note, text, image, video, and audio node types in the shared canvas graph model
+- note, text, image, video, audio, and film node types in the shared canvas graph model
 - `Cyberbara`, `OpenRouter`, and `Replicate` provider support through a local BYOK settings form
 - multiple local canvases backed by a JSON file on disk
-- export and import as JSON
+- export and import as JSON (non-ASCII titles are kept in the file name)
 - upstream node output injected into downstream execution
-- Cyberbara or storage-backed image and video uploads for canvas nodes
+- Cyberbara or storage-backed image and video uploads; audio uploads through S3-compatible storage
+- local templates: publish a canvas as a template, get a share link, copy it into a new canvas
+- film nodes: cut upstream material into a finished video (see "Film editing")
 
 ## Provider model
 
@@ -264,6 +342,68 @@ The app is local-first, but the persistence model is now closer to the main prod
 
 You can create, rename, delete, and open multiple canvases from the list page or the in-studio `Canvases` dialog. Export is available from the studio page. Import is available from both the list page and the studio page.
 
+## Business flow
+
+One complete creation path:
+
+```
+list page: create / import a canvas
+  → studio: add nodes (note / text / image / video / audio / film)
+  → connect: upstream output becomes downstream input
+  → generation nodes: key from Providers → execute → poll run → output lands on the node
+  → upload nodes: image/video via Cyberbara or S3; audio via S3
+  → film node: lay material → edit in embedded OpenFilm Studio → render → the result can feed downstream video nodes
+  → autosave (optimistic revision lock, conflicts rebased automatically)
+  → export JSON / publish as a local template → share link → copy into a new canvas
+```
+
+Key invariants:
+
+- **Uniform execution**: every node is `execute` + polling `runs/{id}`; generation goes to providers, film goes to the local engine, and the client does not branch.
+- **Revision consistency**: graph saves carry `revision`; server-side writes (node output, film project reference) are applied together with the new revision so no spurious conflict appears.
+- **Node instance ownership**: a film project folder belongs to "canvas + node". Duplicating/pasting a node or publishing a template clears the project reference, so a copy builds its own project instead of two nodes writing one edit.
+- **Template snapshot**: publishing strips runtime state (status / runId / export job) and keeps material and outputs; republishing the same canvas keeps the original share key.
+
+## Film editing (the OpenFilm engine)
+
+The canvas gains a `film` node: it cuts upstream image, video and audio nodes into a finished video. Generation nodes keep using BYOK providers; film nodes use a local OpenFilm Studio. The two paths do not interfere.
+
+### Layers
+
+```
+shared/lib/film/            contracts and pure functions (shared, unit-testable)
+shared/lib/canvas/film-execution.ts   film descriptor: collects upstream material
+shared/services/canvas/local-film-runner.ts  execute + poll, same shape as generation
+lib/film/                   engine adapter (Node-only, the only place that knows Studio's API)
+app/api/film/               session / timeline / media routes
+shared/blocks/film/         node panel + embedded editor
+```
+
+Rules: Studio routes and fields never appear outside `lib/film`; the client only consumes `shared/lib/film` DTOs; open-canvas never imports openfilm code — the engine is always a separate process.
+
+### Engine prerequisites
+
+```bash
+cd ../openfilm/packages/openfilm
+npm install        # installs deps and builds the Studio UI (studio/ui/dist)
+```
+
+Also needed: local `ffmpeg` / `ffprobe` and Playwright's Chromium (`npx playwright install chromium`). The engine starts itself in the background the first time the editor opens; one instance per machine.
+
+Optional variables are listed in `.env.example`: `OPENFILM_SOURCE`, `OPENFILM_HOME`, `OPENFILM_STUDIO_PORT`, `FILM_WORKSPACE_ROOT`. Leaving them empty uses the defaults.
+
+### Where things live
+
+- one project folder per film node: `data/films/<canvasId>/<nodeId>/` with `film.html`, `assets/`, `renders/`
+- material lands as `assets/<nodeId>.<ext>`; re-import overwrites the same file so timeline references stay valid
+- laying material is idempotent: existing clips are never duplicated, and a timeline edited in Studio is not overwritten
+- the finished video is written to the project's `renders/` and played through `/api/film/media` (Range supported)
+- the editor URL carries the launch key; it is returned per session and never stored in the canvas graph
+
+### Boundary
+
+The engine needs local processes, a filesystem, Chromium and ffmpeg, so `film` nodes only work under the Node runtime. On a Cloudflare deploy (`cf:deploy`) opening the editor reports the engine as unavailable; every other node is unaffected.
+
 ## Run locally
 
 ```bash
@@ -318,12 +458,15 @@ The canvas applies these rules:
 
 - no auth or multi-user sync
 - no auth-gated or multi-tenant hosted storage workflow
-- no template gallery
-- no share links
+- templates and share links are local to this machine (stored in the local JSON); use JSON export/import to share across machines
+- no public template gallery (links are shared one by one)
+- audio nodes are upload-only: this local shell has no audio generation provider, so the generate entry is disabled with a reason
 - no execution queue
 - no provider-specific dynamic form generation from model schemas yet
 - no model catalog yet
 - Cyberbara text currently depends on the Gemini 3 Flash endpoint that the main product stack uses, not the documented public media API surface
+- `/api/media/proxy` does not restrict the target host (so any BYOK remote media can play); add an allowlist or a reverse-proxy restriction before exposing it publicly
+- legacy shell code is not used by any route: `components/canvas-app.tsx`, `/api/execute`, `/api/uploads/*` (kept for reference, not part of the current flow)
 
 ## Extraction roadmap
 

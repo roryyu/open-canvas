@@ -4,6 +4,17 @@ export type WorkflowNodeStatus = 'idle' | 'running' | 'success' | 'error';
 
 export type ProviderKind = 'openrouter' | 'replicate' | 'cyberbara';
 export type StorageProviderKind = 'disabled' | 's3-compatible' | 'cyberbara';
+export type GenerationKind = 'text' | 'image' | 'video';
+export type GenerationProviderKind =
+  ProviderKind | 'openai-compatible' | 'ark' | 'minimax' | 'shengsuanyun';
+
+export interface GenerationProviderConfig {
+  provider: GenerationProviderKind;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  inputJson: string;
+}
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   title: string;
@@ -22,6 +33,9 @@ export interface WorkflowNodeData extends Record<string, unknown> {
 }
 
 export interface ProviderSettings {
+  text: GenerationProviderConfig;
+  image: GenerationProviderConfig;
+  video: GenerationProviderConfig;
   openrouterApiKey: string;
   openrouterBaseUrl: string;
   replicateApiToken: string;

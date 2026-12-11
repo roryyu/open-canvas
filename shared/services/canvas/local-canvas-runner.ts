@@ -1,8 +1,13 @@
+import { resolveGenerationConfig } from '@/lib/provider-settings';
 import {
-  createCyberbaraGeneration,
-  queryCyberbaraTask,
-  runCyberbaraText,
-} from '@/lib/cyberbara';
+  assertMediaResult,
+  createProviderMedia,
+  queryProviderMedia,
+  providerKeyFingerprint,
+  resolveRunConfig,
+  runProviderText,
+  validateGenerationConfig,
+} from '@/shared/services/canvas/generation-providers';
 import type { ProviderSettings } from '@/lib/types';
 import {
   buildCanvasNodeTaskDescriptor,
@@ -22,18 +27,35 @@ import {
   findLocalCanvasRun,
   updateLocalCanvasRun,
 } from '@/shared/models/local-canvas-store';
+import {
+  executeLocalFilmNode,
+  queryLocalFilmNodeRun,
+} from '@/shared/services/canvas/local-film-runner';
 
 function nowIso() {
   return new Date().toISOString();
 }
 
-function getProviderMessage(settings: ProviderSettings) {
-  if (!settings.cyberbaraApiKey.trim()) {
-    throw new Error('Cyberbara API key is required. Open Settings and save your key first.');
+function safeProviderError(error: unknown, settings: ProviderSettings) {
+  let message = error instanceof Error ? error.message : '生成失败。';
+  for (const secret of [
+    settings.text.apiKey,
+    settings.image.apiKey,
+    settings.video.apiKey,
+    settings.cyberbaraApiKey,
+    settings.openrouterApiKey,
+    settings.replicateApiToken,
+  ]) {
+    if (secret.trim())
+      message = message.split(secret.trim()).join('[REDACTED]');
   }
+  return message;
 }
 
-function buildInputSummary(inputs: CanvasMediaTaskDescriptor['inputs'] | CanvasTextTaskDescriptor['inputs']) {
+function buildInputSummary(
+  inputs:
+    CanvasMediaTaskDescriptor['inputs'] | CanvasTextTaskDescriptor['inputs']
+) {
   return {
     textInputs: inputs.textInputs.length,
     imageInputs: inputs.imageInputs.map((item) => item.url),
@@ -44,47 +66,47 @@ function buildInputSummary(inputs: CanvasMediaTaskDescriptor['inputs'] | CanvasT
   };
 }
 
-function createGeneratedMedia(url: string, nodeType: 'image' | 'video'): CanvasNodeMedia {
+function createGeneratedMedia(
+  url: string,
+  nodeType: 'image' | 'video'
+): CanvasNodeMedia {
   return {
     url,
     source: 'generated',
-    mimeType: nodeType === 'image' ? 'image/png' : 'video/mp4',
+    mimeType:
+      url.match(/^data:([^;]+);/)?.[1] ||
+      (nodeType === 'image' ? 'image/png' : 'video/mp4'),
   };
 }
 
-function getPrimaryMediaInput(descriptor: CanvasMediaTaskDescriptor) {
-  if (descriptor.inputs.videoInputs[0]?.url) {
-    return {
-      mediaUrl: descriptor.inputs.videoInputs[0].url,
-      mediaKind: 'video' as const,
-    };
-  }
-
-  if (descriptor.inputs.imageInputs[0]?.url) {
-    return {
-      mediaUrl: descriptor.inputs.imageInputs[0].url,
-      mediaKind: 'image' as const,
-    };
-  }
-
-  if (descriptor.inputs.styleReferenceInputs[0]?.url) {
-    return {
-      mediaUrl: descriptor.inputs.styleReferenceInputs[0].url,
-      mediaKind: 'image' as const,
-    };
-  }
-
-  if (descriptor.inputs.omniReferenceInputs[0]?.url) {
-    return {
-      mediaUrl: descriptor.inputs.omniReferenceInputs[0].url,
-      mediaKind: 'image' as const,
-    };
-  }
-
-  return {
-    mediaUrl: null,
-    mediaKind: null,
+async function failRun(
+  canvasId: string,
+  runId: string,
+  nodeId: string,
+  message: string
+) {
+  const completedAt = nowIso();
+  const run = await updateLocalCanvasRun({
+    canvasId,
+    runId,
+    status: 'failed',
+    errorCode: 'generation_failed',
+    errorMessage: message,
+    finishedAt: completedAt,
+  });
+  const nodePatch: CanvasNodePatch = {
+    nodeId,
+    status: 'error',
+    errorMessage: message,
+    lastRunId: runId,
+    lastCompletedAt: completedAt,
+    costCredits: 0,
   };
+  const canvas = await applyLocalCanvasNodePatch({
+    canvasId,
+    patch: nodePatch,
+  });
+  return { run, nodePatch, revision: canvas?.revision ?? null };
 }
 
 export async function executeLocalCanvasNode({
@@ -100,8 +122,6 @@ export async function executeLocalCanvasNode({
   triggerType: 'manual' | 'retry';
   settings: ProviderSettings;
 }) {
-  getProviderMessage(settings);
-
   const canvas = await findLocalCanvasDocumentById(canvasId);
   if (!canvas) {
     throw new Error('canvas not found');
@@ -116,12 +136,25 @@ export async function executeLocalCanvasNode({
     throw new Error('node_not_found');
   }
 
-  const descriptor = buildCanvasNodeTaskDescriptor(canvas.graph, nodeId);
+  const nodeData = normalizeCanvasNodeData(node.type, node.data);
+  // 影片节点走本地影片引擎，与生成提供方无关。
+  if (nodeData.nodeType === 'film') {
+    return executeLocalFilmNode({ canvasId, nodeId, revision, triggerType });
+  }
+  if (nodeData.nodeType === 'audio' || nodeData.nodeType === 'note') {
+    throw new Error('当前节点不支持生成。');
+  }
+  const config = resolveGenerationConfig(settings, nodeData.nodeType);
+  validateGenerationConfig(config);
+  const descriptor = buildCanvasNodeTaskDescriptor(
+    canvas.graph,
+    nodeId,
+    config
+  );
   if ('kind' in descriptor === false) {
     throw new Error(descriptor.message);
   }
 
-  const nodeData = normalizeCanvasNodeData(node.type, node.data);
   const run = await createLocalCanvasRun({
     canvasId,
     userId: 'local-user',
@@ -130,8 +163,9 @@ export async function executeLocalCanvasNode({
     status: 'running',
     triggerType,
     scene: descriptor.scene,
-    provider: 'cyberbara',
-    model: descriptor.model,
+    provider: config.provider,
+    model:
+      descriptor.kind === 'media' ? descriptor.publicModel : descriptor.model,
     prompt: descriptor.prompt,
     aiTaskId: null,
     costCredits: 0,
@@ -139,10 +173,14 @@ export async function executeLocalCanvasNode({
     requestPayload:
       descriptor.kind === 'text'
         ? {
+            providerBaseUrl: config.baseUrl,
+            providerKeyFingerprint: providerKeyFingerprint(config.apiKey),
             model: descriptor.model,
             prompt: descriptor.prompt,
           }
         : {
+            providerBaseUrl: config.baseUrl,
+            providerKeyFingerprint: providerKeyFingerprint(config.apiKey),
             model: descriptor.publicModel,
             prompt: descriptor.prompt,
             options: descriptor.options,
@@ -155,123 +193,124 @@ export async function executeLocalCanvasNode({
     finishedAt: null,
   });
 
-  if (descriptor.kind === 'text') {
-    const result = await runCyberbaraText({
-      apiKey: settings.cyberbaraApiKey,
-      model: descriptor.model,
-      prompt: descriptor.userMessage,
-      contextText: [],
-      imageUrls: descriptor.inputs.imageInputs.map((item) => item.url),
-    });
+  try {
+    if (descriptor.kind === 'text') {
+      const result = await runProviderText(config, descriptor);
 
-    const completedAt = nowIso();
-    await updateLocalCanvasRun({
-      canvasId,
-      runId: run.id,
-      status: 'success',
-      responsePayload:
-        result.payload && typeof result.payload === 'object'
-          ? (result.payload as Record<string, unknown>)
-          : null,
-      finishedAt: completedAt,
-    });
+      const completedAt = nowIso();
+      await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'success',
+        responsePayload: { text: result.text },
+        finishedAt: completedAt,
+      });
+
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'success',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastCompletedAt: completedAt,
+        lastScene: descriptor.scene,
+        costCredits: 0,
+        plainText: result.text,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      if (!updatedCanvas) {
+        throw new Error('canvas patch failed');
+      }
+
+      const completedRun = await findLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+      });
+      return {
+        run: completedRun || {
+          ...run,
+          status: 'success',
+          finishedAt: completedAt,
+        },
+        nodePatch,
+        revision: updatedCanvas.revision,
+      };
+    }
+
+    const mediaDescriptor = descriptor;
+    const result = await createProviderMedia(
+      config,
+      mediaDescriptor,
+      nodeData.nodeType === 'image' ? 'image' : 'video'
+    );
+    assertMediaResult(result);
 
     const nodePatch: CanvasNodePatch = {
       nodeId,
-      status: 'success',
+      status: result.status === 'success' ? 'success' : 'running',
       errorMessage: null,
       lastRunId: run.id,
-      lastCompletedAt: completedAt,
-      lastScene: descriptor.scene,
+      lastCompletedAt: result.status === 'success' ? nowIso() : null,
+      lastScene: mediaDescriptor.scene,
       costCredits: 0,
-      plainText: result.text,
     };
-    const updatedCanvas = await applyLocalCanvasNodePatch({ canvasId, patch: nodePatch });
+
+    if (result.status === 'success' && result.outputMediaUrl) {
+      const media = createGeneratedMedia(
+        result.outputMediaUrl,
+        nodeData.nodeType === 'image' ? 'image' : 'video'
+      );
+      if (nodeData.nodeType === 'image') {
+        nodePatch.image = media;
+        nodePatch.imageOutputs = [media];
+        nodePatch.selectedImageIndex = 0;
+      } else {
+        nodePatch.video = media;
+        nodePatch.videoHistory = [media];
+        nodePatch.selectedVideoIndex = 0;
+      }
+    }
+
+    await updateLocalCanvasRun({
+      canvasId,
+      runId: run.id,
+      status: result.status === 'success' ? 'success' : 'running',
+      aiTaskId: result.predictionId,
+      responsePayload: {
+        predictionId: result.predictionId,
+        outputMediaUrl: result.outputMediaUrl,
+      },
+      outputAsset:
+        result.status === 'success' && result.outputMediaUrl
+          ? createGeneratedMedia(
+              result.outputMediaUrl,
+              nodeData.nodeType === 'image' ? 'image' : 'video'
+            )
+          : null,
+      finishedAt: result.status === 'success' ? nowIso() : null,
+    });
+
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
     if (!updatedCanvas) {
       throw new Error('canvas patch failed');
     }
 
-    const completedRun = await findLocalCanvasRun({ canvasId, runId: run.id });
+    const currentRun = await findLocalCanvasRun({ canvasId, runId: run.id });
     return {
-      run: completedRun || { ...run, status: 'success', finishedAt: completedAt },
+      run: currentRun || run,
       nodePatch,
       revision: updatedCanvas.revision,
     };
+  } catch (error) {
+    const message = safeProviderError(error, settings);
+    await failRun(canvasId, run.id, nodeId, message);
+    throw new Error(message);
   }
-
-  if (nodeData.nodeType === 'audio') {
-    throw new Error('Audio generation is not wired into the local OSS shell yet.');
-  }
-
-  const mediaDescriptor = descriptor as CanvasMediaTaskDescriptor;
-  const { mediaUrl, mediaKind } = getPrimaryMediaInput(mediaDescriptor);
-  const result = await createCyberbaraGeneration({
-    apiKey: settings.cyberbaraApiKey,
-    baseUrl: settings.cyberbaraBaseUrl,
-    nodeType: nodeData.nodeType === 'image' ? 'image' : 'video',
-    model: mediaDescriptor.publicModel,
-    prompt: mediaDescriptor.prompt,
-    inputJson: JSON.stringify(mediaDescriptor.options),
-    mediaUrl,
-    mediaKind,
-  });
-
-  const nodePatch: CanvasNodePatch = {
-    nodeId,
-    status: result.status === 'success' ? 'success' : 'running',
-    errorMessage: null,
-    lastRunId: run.id,
-    lastCompletedAt: result.status === 'success' ? nowIso() : null,
-    lastScene: mediaDescriptor.scene,
-    costCredits: 0,
-  };
-
-  if (result.status === 'success' && result.outputMediaUrl) {
-    const media = createGeneratedMedia(
-      result.outputMediaUrl,
-      nodeData.nodeType === 'image' ? 'image' : 'video'
-    );
-    if (nodeData.nodeType === 'image') {
-      nodePatch.image = media;
-      nodePatch.imageOutputs = [media];
-      nodePatch.selectedImageIndex = 0;
-    } else {
-      nodePatch.video = media;
-      nodePatch.videoHistory = [media];
-      nodePatch.selectedVideoIndex = 0;
-    }
-  }
-
-  await updateLocalCanvasRun({
-    canvasId,
-    runId: run.id,
-    status: result.status === 'success' ? 'success' : 'running',
-    aiTaskId: result.predictionId,
-    responsePayload: {
-      predictionId: result.predictionId,
-      outputMediaUrl: result.outputMediaUrl,
-    },
-    outputAsset:
-      result.status === 'success' && result.outputMediaUrl
-        ? createGeneratedMedia(
-            result.outputMediaUrl,
-            nodeData.nodeType === 'image' ? 'image' : 'video'
-          )
-        : null,
-    finishedAt: result.status === 'success' ? nowIso() : null,
-  });
-
-  const updatedCanvas = await applyLocalCanvasNodePatch({ canvasId, patch: nodePatch });
-  if (!updatedCanvas) {
-    throw new Error('canvas patch failed');
-  }
-
-  const currentRun = await findLocalCanvasRun({ canvasId, runId: run.id });
-  return {
-    run: currentRun || run,
-    nodePatch,
-    revision: updatedCanvas.revision,
-  };
 }
 
 export async function queryLocalCanvasNodeRun({
@@ -283,11 +322,12 @@ export async function queryLocalCanvasNodeRun({
   runId: string;
   settings: ProviderSettings;
 }) {
-  getProviderMessage(settings);
-
   const run = await findLocalCanvasRun({ canvasId, runId });
   if (!run) {
     throw new Error('run not found');
+  }
+  if (run.nodeType === 'film') {
+    return queryLocalFilmNodeRun({ canvasId, runId });
   }
 
   if (
@@ -303,11 +343,24 @@ export async function queryLocalCanvasNodeRun({
     };
   }
 
-  const task = await queryCyberbaraTask({
-    apiKey: settings.cyberbaraApiKey,
-    baseUrl: settings.cyberbaraBaseUrl,
-    taskId: run.aiTaskId,
-  });
+  const config = resolveRunConfig(settings, run);
+  // 网络/鉴权失败保留运行态，用户修复配置后可以继续查询同一个任务。
+  let task;
+  try {
+    task = await queryProviderMedia(config, run.aiTaskId);
+  } catch (error) {
+    throw new Error(safeProviderError(error, settings));
+  }
+  try {
+    assertMediaResult(task);
+  } catch (error) {
+    return failRun(
+      canvasId,
+      runId,
+      run.nodeId,
+      safeProviderError(error, settings)
+    );
+  }
 
   if (task.status === 'running') {
     const nextRun = await updateLocalCanvasRun({
@@ -324,37 +377,6 @@ export async function queryLocalCanvasNodeRun({
       run: nextRun || run,
       nodePatch: null,
       revision: null,
-    };
-  }
-
-  if (task.status === 'error') {
-    const completedAt = nowIso();
-    const nextRun = await updateLocalCanvasRun({
-      canvasId,
-      runId,
-      status: 'failed',
-      errorCode: 'generation_failed',
-      errorMessage: 'Generation failed',
-      finishedAt: completedAt,
-      responsePayload: {
-        predictionId: task.predictionId,
-      },
-    });
-    const nodePatch: CanvasNodePatch = {
-      nodeId: run.nodeId,
-      status: 'error',
-      errorMessage: 'Generation failed',
-      lastRunId: run.id,
-      lastCompletedAt: completedAt,
-      lastScene: run.scene,
-      costCredits: 0,
-    };
-    const updatedCanvas = await applyLocalCanvasNodePatch({ canvasId, patch: nodePatch });
-
-    return {
-      run: nextRun || run,
-      nodePatch,
-      revision: updatedCanvas?.revision ?? null,
     };
   }
 
@@ -395,7 +417,10 @@ export async function queryLocalCanvasNodeRun({
     nodePatch.selectedVideoIndex = 0;
   }
 
-  const updatedCanvas = await applyLocalCanvasNodePatch({ canvasId, patch: nodePatch });
+  const updatedCanvas = await applyLocalCanvasNodePatch({
+    canvasId,
+    patch: nodePatch,
+  });
 
   return {
     run: nextRun || run,

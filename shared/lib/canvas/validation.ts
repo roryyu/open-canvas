@@ -40,7 +40,8 @@ function isCanvasNodeType(value: unknown): value is CanvasNodeType {
     value === 'note' ||
     value === 'image' ||
     value === 'video' ||
-    value === 'audio'
+    value === 'audio' ||
+    value === 'film'
   );
 }
 

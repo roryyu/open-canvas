@@ -6,6 +6,7 @@ import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { readCanvasClientIdFromCookie } from '@/lib/canvas-client-id';
 import {
   applyCanvasNodePatch,
+  createCanvasTemplateGraphSnapshot,
   createEmptyCanvasGraph,
   normalizeCanvasGraph,
   summarizeCanvasGraph,
@@ -14,6 +15,7 @@ import {
   type CanvasNodePatch,
   type CanvasNodeRunRecord,
   type CanvasRunStatus,
+  type CanvasTemplateRecord,
   type SerializedCanvasGraph,
 } from '@/shared/lib/canvas/types';
 
@@ -21,6 +23,7 @@ type LocalCanvasDatabase = {
   version: 1;
   canvases: CanvasDocumentRecord[];
   runs: CanvasNodeRunRecord[];
+  templates: CanvasTemplateRecord[];
 };
 
 type CanvasKvNamespace = {
@@ -71,6 +74,7 @@ function createEmptyDb(): LocalCanvasDatabase {
     version: 1,
     canvases: [],
     runs: [],
+    templates: [],
   };
 }
 
@@ -208,6 +212,17 @@ function normalizeDb(
     version: 1,
     canvases,
     runs: Array.isArray(parsed?.runs) ? parsed.runs : [],
+    templates: Array.isArray(parsed?.templates)
+      ? parsed.templates.map((template) => {
+          const graph = normalizeCanvasGraph(template.graph);
+          return {
+            ...template,
+            graph,
+            preview: summarizeCanvasGraph(graph),
+            copyCount: Number(template.copyCount) || 0,
+          };
+        })
+      : [],
   };
 }
 
@@ -444,5 +459,74 @@ export async function updateLocalCanvasRun({
     }
     run.updatedAt = nowIso();
     return run;
+  });
+}
+
+/**
+ * 发布本地模板：存一份去掉运行态的图谱快照。
+ * 同一个画布重复发布沿用原来的分享键，链接不会失效。
+ */
+export async function publishLocalCanvasTemplate({
+  canvasId,
+  title,
+  graph,
+}: {
+  canvasId: string;
+  title?: string;
+  graph: SerializedCanvasGraph;
+}) {
+  return updateDb((db) => {
+    const snapshot = createCanvasTemplateGraphSnapshot(graph);
+    const now = nowIso();
+    const existing =
+      db.templates.find((item) => item.sourceCanvasId === canvasId) || null;
+
+    if (existing) {
+      existing.title = title?.trim() || existing.title;
+      existing.graph = snapshot;
+      existing.preview = summarizeCanvasGraph(snapshot);
+      existing.updatedAt = now;
+      return existing;
+    }
+
+    const source = db.canvases.find((item) => item.id === canvasId) || null;
+    const template: CanvasTemplateRecord = {
+      id: randomUUID(),
+      shareKey: randomUUID().replace(/-/g, '').slice(0, 16),
+      sourceCanvasId: canvasId,
+      title: title?.trim() || source?.title || createCanvasTitle(),
+      preview: summarizeCanvasGraph(snapshot),
+      copyCount: 0,
+      owner: null,
+      publishedAt: now,
+      updatedAt: now,
+      graph: snapshot,
+    };
+    db.templates.unshift(template);
+    return template;
+  });
+}
+
+export async function findLocalCanvasTemplateByShareKey(shareKey: string) {
+  const db = await readDb();
+  return db.templates.find((item) => item.shareKey === shareKey) || null;
+}
+
+/** 把模板复制成一个全新画布，原模板不受影响。 */
+export async function copyLocalCanvasTemplateToCanvas(shareKey: string) {
+  return updateDb((db) => {
+    const template =
+      db.templates.find((item) => item.shareKey === shareKey) || null;
+    if (!template) {
+      return null;
+    }
+
+    const canvas = createCanvasDocument(template.title);
+    canvas.graph = createCanvasTemplateGraphSnapshot(template.graph);
+    canvas.preview = summarizeCanvasGraph(canvas.graph);
+    db.canvases.unshift(canvas);
+    template.copyCount += 1;
+    template.updatedAt = nowIso();
+    return canvas;
   });
 }

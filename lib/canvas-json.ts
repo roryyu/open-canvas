@@ -23,7 +23,8 @@ function slugifyCanvasTitle(title: string) {
   return (
     title
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
+      // 保留中文等非 ASCII 字母，否则中文标题会被抹成同一个默认名。
+      .replace(/[^\p{L}\p{N}]+/gu, '-')
       .replace(/^-+|-+$/g, '') || 'open-canvas'
   );
 }

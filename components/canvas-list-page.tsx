@@ -171,7 +171,10 @@ export function CanvasListPage({
     const hasKey = Boolean(
       settings.openrouterApiKey.trim() ||
         settings.replicateApiToken.trim() ||
-        settings.cyberbaraApiKey.trim()
+        settings.cyberbaraApiKey.trim() ||
+        settings.text.apiKey.trim() ||
+        settings.image.apiKey.trim() ||
+        settings.video.apiKey.trim()
     );
 
     if (!onboardingState && !hasKey) {
@@ -333,14 +336,18 @@ export function CanvasListPage({
         className="hidden"
         onChange={handleImportCanvas}
       />
-      <ProviderSettingsDialog
-        open={isProviderDialogOpen}
-        onOpenChange={setIsProviderDialogOpen}
-      />
-      <OnboardingWizard
-        open={isOnboardingOpen}
-        onOpenChange={setIsOnboardingOpen}
-      />
+      {isProviderDialogOpen ? (
+        <ProviderSettingsDialog
+          open={isProviderDialogOpen}
+          onOpenChange={setIsProviderDialogOpen}
+        />
+      ) : null}
+      {isOnboardingOpen ? (
+        <OnboardingWizard
+          open={isOnboardingOpen}
+          onOpenChange={setIsOnboardingOpen}
+        />
+      ) : null}
       <div className="mx-auto max-w-7xl px-6 py-10">
         <div className="mt-10 flex flex-col gap-4 rounded-[24px] border border-white/10 bg-black px-6 py-8 shadow-2xl shadow-black/30 md:flex-row md:items-end md:justify-between">
           <div className="space-y-3">

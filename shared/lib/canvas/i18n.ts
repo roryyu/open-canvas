@@ -1,6 +1,6 @@
 import { CANVAS_LOCALES, DEFAULT_NODE_COPY } from '@/shared/lib/canvas/copy';
 
-type CanvasNodeType = 'text' | 'note' | 'image' | 'audio' | 'video';
+type CanvasNodeType = 'text' | 'note' | 'image' | 'audio' | 'video' | 'film';
 
 type CanvasTranslationValues = Record<string, string | number>;
 
@@ -15,6 +15,7 @@ const DEFAULT_NODE_TITLES = {
   'common.imageNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].image.title),
   'common.audioNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].audio.title),
   'common.videoNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].video.title),
+  'common.filmNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].film.title),
   'common.untitledNode': CANVAS_LOCALES.map(
     (locale) => DEFAULT_NODE_COPY[locale].untitledNode
   ),
@@ -60,6 +61,12 @@ const CANVAS_RUNTIME_MESSAGE_LOOKUP: Record<string, string> = {
     'runtime.styleReferenceImagesOnly',
   '视频输出目前只能连接到视频节点。': 'runtime.videoOutputVideoOnly',
   '音频输出目前只能连接到视频节点。': 'runtime.audioOutputVideoOnly',
+  '影片节点还没有素材：先连入图片、视频或音频节点。': 'runtime.filmNoMaterial',
+  '该节点不是影片节点。': 'runtime.notAFilmNode',
+  '影片节点由本地影片引擎执行，不走生成提供方。': 'runtime.filmLocalEngine',
+  '影片项目尚未创建，先打开一次编辑器。': 'runtime.filmProjectMissing',
+  '导出作业已不在引擎队列里（引擎可能重启过），请重新导出。':
+    'runtime.filmJobLost',
   '音频节点目前只接受文本输入。': 'runtime.audioTargetTextOnly',
   '暂不支持从视频直接连接到图片节点。': 'runtime.videoToImageUnsupported',
   '当前不支持这种连接方式。': 'runtime.connectionUnsupported',
@@ -130,6 +137,9 @@ export function getCanvasNodeTypeLabel(
   if (nodeType === 'audio') {
     return t('common.audioNodeLabel');
   }
+  if (nodeType === 'film') {
+    return t('common.filmNodeLabel');
+  }
   return t('common.videoNodeLabel');
 }
 
@@ -176,7 +186,9 @@ export function localizeCanvasNodeTitle(
           ? 'common.imageNode'
           : nodeType === 'audio'
             ? 'common.audioNode'
-            : 'common.videoNode';
+            : nodeType === 'film'
+              ? 'common.filmNode'
+              : 'common.videoNode';
 
   if (matchesKnownValue(normalized, DEFAULT_NODE_TITLES[key])) {
     return t(key);

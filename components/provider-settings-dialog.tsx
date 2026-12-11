@@ -1,16 +1,20 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { KeyRound, Server, Sparkles } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { toast } from 'sonner';
 
 import {
   DEFAULT_PROVIDER_SETTINGS,
+  GENERATION_PROVIDERS,
+  VIDEO_PROVIDER_DEFAULTS,
+  isPresetVideoProvider,
   normalizeProviderSettings,
+  resolveGenerationConfig,
   providerSettingsToErrorMap,
 } from '@/lib/provider-settings';
-import type { ProviderSettings } from '@/lib/types';
+import type { GenerationProviderConfig, ProviderSettings } from '@/lib/types';
 import { Button } from '@/shared/components/ui/button';
 import {
   Dialog,
@@ -21,9 +25,11 @@ import {
 } from '@/shared/components/ui/dialog';
 import { Input } from '@/shared/components/ui/input';
 import { Label } from '@/shared/components/ui/label';
+import { Textarea } from '@/shared/components/ui/textarea';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -52,12 +58,35 @@ export function readProviderSettingsFromLocalStorage() {
   }
 }
 
+function hasGenerationKey(settings: ProviderSettings, kind: 'text' | 'image' | 'video') {
+  try { return Boolean(resolveGenerationConfig(settings, kind).apiKey); } catch { return false; }
+}
+
 function hasAnyApiKey(settings: ProviderSettings) {
-  return Boolean(
-    settings.cyberbaraApiKey.trim() ||
-      settings.openrouterApiKey.trim() ||
-      settings.replicateApiToken.trim()
-  );
+  return (['text', 'image', 'video'] as const).some((kind) => hasGenerationKey(settings, kind));
+}
+
+export function useProviderSettings() {
+  const [settings, setSettings] = useState(DEFAULT_PROVIDER_SETTINGS);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const response = await fetch('/api/provider-settings', { cache: 'no-store' });
+        const json = await response.json();
+        if (active && response.ok && json.ok) setSettings(normalizeProviderSettings(json.settings));
+      } catch { /* 配置读取失败时保留当前值，执行接口会返回具体错误。 */ }
+    };
+    void refresh();
+    window.addEventListener('open-canvas:provider-settings', refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener('open-canvas:provider-settings', refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
+  return settings;
 }
 
 async function saveProviderSettings(settings: ProviderSettings) {
@@ -76,8 +105,9 @@ async function saveProviderSettings(settings: ProviderSettings) {
 
   window.localStorage.setItem(
     PROVIDER_SETTINGS_LOCAL_STORAGE_KEY,
-    JSON.stringify(settings)
+    JSON.stringify(json.settings)
   );
+  window.dispatchEvent(new Event('open-canvas:provider-settings'));
 }
 
 function FieldError({ message }: { message?: string }) {
@@ -110,6 +140,62 @@ function ProviderSettingsFields({
     <div className="space-y-5">
       {showProviderKeys ? (
         <>
+          <p className="text-sm text-muted-foreground">{t('generation.description')}</p>
+          {(['text', 'image', 'video'] as const).map((kind) => {
+            const config = settings[kind];
+            const update = (patch: Partial<GenerationProviderConfig>) => onChange(kind, { ...config, ...patch });
+            const videoDefaults = isPresetVideoProvider(config.provider) ? VIDEO_PROVIDER_DEFAULTS[config.provider] : null;
+            const placeholder = videoDefaults?.baseUrl || (config.provider === 'openai-compatible' ? 'https://api.openai.com/v1'
+              : config.provider === 'openrouter' ? 'https://openrouter.ai/api/v1'
+                : config.provider === 'replicate' ? 'https://api.replicate.com/v1'
+                  : kind === 'text' ? 'https://api.kie.ai' : 'https://cyberbara.com');
+            return (
+              <fieldset key={kind} className="flex flex-col gap-3 rounded-lg border border-border p-4">
+                <legend className="px-2">{t(`generation.${kind}`)}</legend>
+                <Label htmlFor={`${kind}-provider`}>{t('generation.provider')}</Label>
+                <Select value={config.provider} onValueChange={(value) => {
+                  const provider = value as GenerationProviderConfig['provider'];
+                  const defaults = isPresetVideoProvider(provider) ? VIDEO_PROVIDER_DEFAULTS[provider] : null;
+                  const presetModel = kind === 'video' ? defaults?.models[0].id : '';
+                  update({ provider, apiKey: '', baseUrl: '', model: presetModel, inputJson: '' });
+                }}>
+                  <SelectTrigger id={`${kind}-provider`}><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectGroup>
+                    {GENERATION_PROVIDERS[kind].map((provider) => (
+                      <SelectItem key={provider} value={provider}>
+                        {isPresetVideoProvider(provider) ? VIDEO_PROVIDER_DEFAULTS[provider].label : provider === 'openai-compatible' ? 'OpenAI compatible' : provider === 'openrouter' ? 'OpenRouter' : provider === 'replicate' ? 'Replicate' : 'Cyberbara'}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup></SelectContent>
+                </Select>
+                <Label htmlFor={`${kind}-key`}>API Key</Label>
+                <Input id={`${kind}-key`} type="password" autoComplete="off" value={config.apiKey}
+                  onChange={(event) => update({ apiKey: event.target.value })} placeholder={t('generation.keyHint')} />
+                <Label htmlFor={`${kind}-url`}>Base URL</Label>
+                <Input id={`${kind}-url`} value={config.baseUrl} onChange={(event) => update({ baseUrl: event.target.value })} placeholder={placeholder} />
+                <Label htmlFor={`${kind}-model`}>{t('generation.model')}</Label>
+                <Input id={`${kind}-model`} value={config.model} onChange={(event) => update({ model: event.target.value })}
+                  list={videoDefaults && kind === 'video' ? `${kind}-model-presets` : undefined}
+                  placeholder={(kind === 'video' ? videoDefaults?.models[0].id : config.provider === 'shengsuanyun' ? 'ali/qwen-image-plus' : undefined) || (config.provider === 'cyberbara' ? t('generation.nodeModel') : config.provider === 'replicate' ? 'owner/model[:version]' : kind === 'text' ? 'gpt-4.1-mini' : 'gpt-image-1')} />
+                {videoDefaults && kind === 'video' ? <>
+                  <datalist id={`${kind}-model-presets`}>
+                    {videoDefaults.models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+                  </datalist>
+                  <p className="text-xs text-muted-foreground">{t('generation.videoModelHint')}</p>
+                </> : null}
+                {config.provider !== 'cyberbara' ? <>
+                  <Label htmlFor={`${kind}-options`}>{t('generation.options')}</Label>
+                  <Textarea id={`${kind}-options`} value={config.inputJson}
+                    onChange={(event) => update({ inputJson: event.target.value })} placeholder='{}' />
+                  <p className="text-xs text-muted-foreground">{t(config.provider === 'ark' ? 'generation.arkHint' : config.provider === 'minimax' ? 'generation.minimaxHint' : config.provider === 'shengsuanyun' ? 'generation.shengsuanyunHint' : config.provider === 'replicate' ? 'generation.replicateHint' : 'generation.openaiHint')}</p>
+                  {videoDefaults && kind === 'video' ? <p className="text-xs text-muted-foreground">{t('generation.videoReferencesHint')}</p> : null}
+                </> : null}
+                <FieldError message={fieldErrors[kind]} />
+              </fieldset>
+            );
+          })}
+          <details className="rounded-lg border border-border p-4">
+            <summary className="cursor-pointer">{t('generation.sharedKeys')}</summary>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-2 sm:col-span-2">
               <Label htmlFor="openrouterApiKey">{t('fields.openrouterApiKey')}</Label>
@@ -186,6 +272,7 @@ function ProviderSettingsFields({
               <FieldError message={fieldErrors.cyberbaraBaseUrl} />
             </div>
           </div>
+          </details>
         </>
       ) : null}
 
@@ -527,24 +614,14 @@ export function OnboardingWizard({
               </p>
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
-              <div className="rounded-lg border border-white/10 bg-black/30 p-4">
-                <div className="text-sm font-medium">OpenRouter</div>
-                <div className="mt-1 text-xs text-white/55">
-                  {settings.openrouterApiKey ? t('status.configured') : t('status.notSet')}
+              {(['text', 'image', 'video'] as const).map((kind) => (
+                <div key={kind} className="rounded-lg border border-border p-4">
+                  <div>{t(`generation.${kind}`)} · {settings[kind].provider}</div>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    {hasGenerationKey(settings, kind) ? t('status.configured') : t('status.notSet')}
+                  </div>
                 </div>
-              </div>
-              <div className="rounded-lg border border-white/10 bg-black/30 p-4">
-                <div className="text-sm font-medium">Replicate</div>
-                <div className="mt-1 text-xs text-white/55">
-                  {settings.replicateApiToken ? t('status.configured') : t('status.notSet')}
-                </div>
-              </div>
-              <div className="rounded-lg border border-white/10 bg-black/30 p-4">
-                <div className="text-sm font-medium">Cyberbara</div>
-                <div className="mt-1 text-xs text-white/55">
-                  {settings.cyberbaraApiKey ? t('status.configured') : t('status.notSet')}
-                </div>
-              </div>
+              ))}
             </div>
             {!hasAnyApiKey(settings) ? (
               <div className="rounded-lg border border-yellow-400/25 bg-yellow-400/10 p-4 text-sm text-yellow-100">

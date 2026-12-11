@@ -1,7 +1,9 @@
 'use client';
 
-import { useRef } from 'react';
-import { Download, FileJson, Upload } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Download, FileJson, Settings, Upload } from 'lucide-react';
+import { useTranslations } from 'next-intl';
+import { ProviderSettingsDialog } from '@/components/provider-settings-dialog';
 import { toast } from 'sonner';
 
 import { exportCanvasToJson, importCanvasFromJsonFile } from '@/lib/canvas-json';
@@ -25,6 +27,8 @@ export function OpenCanvasShell({
 }) {
   const router = useRouter();
   const t = useCanvasTranslations();
+  const providerT = useTranslations('providerSettings');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleExportCanvas = async () => {
@@ -64,6 +68,7 @@ export function OpenCanvasShell({
   return (
     <>
       <CanvasStudioShell initialCanvas={initialCanvas} />
+      {settingsOpen ? <ProviderSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} /> : null}
 
       <input
         ref={fileInputRef}
@@ -89,6 +94,10 @@ export function OpenCanvasShell({
             align="start"
             className="border-white/10 bg-[#121212] text-white"
           >
+            <DropdownMenuItem onClick={() => setSettingsOpen(true)}>
+              <Settings className="size-4" />
+              {providerT('generation.editSettings')}
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => fileInputRef.current?.click()}>
               <Upload className="size-4" />
               {canvasT(t, 'common.importJson')}

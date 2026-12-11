@@ -28,6 +28,7 @@ import {
   CanvasNodeType,
   normalizeCanvasNodeData,
   parseCanvasGraph,
+  stripCanvasNodeInstanceRefs,
   SerializedCanvasGraph,
 } from '@/shared/lib/canvas/types';
 import {
@@ -315,7 +316,9 @@ export const useCanvasStore = create<CanvasStoreState>()((set, get) => ({
     const duplicatedNode: CanvasFlowNode = {
       ...baseNode,
       selected: true,
-      data: normalizeCanvasNodeData(sourceNode.data.nodeType, sourceNode.data),
+      data: stripCanvasNodeInstanceRefs(
+        normalizeCanvasNodeData(sourceNode.data.nodeType, sourceNode.data)
+      ),
     };
 
     set((state) => ({
@@ -391,7 +394,9 @@ export const useCanvasStore = create<CanvasStoreState>()((set, get) => ({
       return {
         ...nextNode,
         selected: true,
-        data: normalizeCanvasNodeData(node.type, node.data),
+        data: stripCanvasNodeInstanceRefs(
+          normalizeCanvasNodeData(node.type, node.data)
+        ),
       };
     });
     const pastedEdges: Edge[] = validClipboardEdges.flatMap((edge) => {

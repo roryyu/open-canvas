@@ -12,7 +12,7 @@ export async function GET() {
   return NextResponse.json({
     ok: true,
     settings,
-  });
+  }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function POST(request: Request) {
@@ -32,12 +32,12 @@ export async function POST(request: Request) {
       );
     }
 
-    await writeProviderSettingsCookie(settings);
+    await writeProviderSettingsCookie(validation.data);
 
     return NextResponse.json({
       ok: true,
-      settings,
-    });
+      settings: validation.data,
+    }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return NextResponse.json(
       {

@@ -34,6 +34,27 @@ const VIDEO_MIME_TO_EXT: Record<string, string> = {
   'video/webm': 'webm',
 };
 
+const AUDIO_MIME_TO_EXT: Record<string, string> = {
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
+  'audio/vnd.wave': 'wav',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+  'audio/ogg': 'ogg',
+  'audio/flac': 'flac',
+};
+
+const MIME_MAPS = {
+  image: IMAGE_MIME_TO_EXT,
+  video: VIDEO_MIME_TO_EXT,
+  audio: AUDIO_MIME_TO_EXT,
+} as const;
+
+export type CanvasUploadMediaType = keyof typeof MIME_MAPS;
+
 function normalizeExtFromFilename(filename: string) {
   const ext = String(filename || '')
     .split('.')
@@ -68,7 +89,7 @@ export async function uploadCanvasMedia({
   settingsOverride,
 }: {
   request: Request;
-  mediaType: 'image' | 'video';
+  mediaType: CanvasUploadMediaType;
   maxSizeBytes: number;
   settingsOverride?: ProviderSettings | null;
 }): Promise<UploadedMediaPayload> {
@@ -123,7 +144,7 @@ export async function uploadCanvasMedia({
   const contentType = String(file.type || '')
     .trim()
     .toLowerCase();
-  const extMap = mediaType === 'image' ? IMAGE_MIME_TO_EXT : VIDEO_MIME_TO_EXT;
+  const extMap = MIME_MAPS[mediaType];
   const ext = extMap[contentType] || normalizeExtFromFilename(file.name);
 
   if (!Object.prototype.hasOwnProperty.call(extMap, contentType)) {
@@ -139,6 +160,12 @@ export async function uploadCanvasMedia({
   }
 
   if (settings.storageProvider === 'cyberbara') {
+    // Cyberbara 的上传接口只有图片与视频；音频请改用 S3 兼容存储。
+    if (mediaType === 'audio') {
+      throw new Error(
+        'Cyberbara storage does not accept audio uploads. Switch storage to S3-compatible for audio.'
+      );
+    }
     const result = await uploadCyberbaraMedia({
       apiKey: settings.cyberbaraApiKey,
       baseUrl: settings.cyberbaraBaseUrl,

@@ -30,6 +30,7 @@ import {
   AudioLines,
   Bold,
   ChevronDown,
+  Clapperboard,
   Coins,
   Copy,
   Download,
@@ -62,10 +63,13 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useTranslations } from 'next-intl';
+import { useProviderSettings } from '@/components/provider-settings-dialog';
 
 import { Link } from '@/core/i18n/navigation';
 import { AIMediaType } from '@/extensions/ai/types';
 import { CanvasMediaControl } from '@/shared/blocks/canvas/canvas-media-control';
+import { FilmNodePanel } from '@/shared/blocks/film/film-node-panel';
 import { LazyVideo } from '@/shared/blocks/common/lazy-video';
 import { ModelSelectOption } from '@/shared/blocks/generator/model-select-option';
 import { Badge } from '@/shared/components/ui/badge';
@@ -296,6 +300,7 @@ const NODE_CARD_STYLES: Record<CanvasNodeType, string> = {
   image: 'w-[340px]',
   video: 'w-[356px]',
   audio: 'w-[340px]',
+  film: 'w-[356px]',
 };
 
 const NODE_ICON_MAP = {
@@ -304,6 +309,7 @@ const NODE_ICON_MAP = {
   image: ImageIcon,
   video: Video,
   audio: AudioLines,
+  film: Clapperboard,
 } satisfies Record<CanvasNodeType, typeof Type>;
 
 type CanvasConnectionHandleId =
@@ -948,11 +954,21 @@ function isCanvasNodeConnectionCompatible(
   }
 
   if (sourceNodeType === 'audio') {
-    return targetNodeType === 'video';
+    return targetNodeType === 'video' || targetNodeType === 'film';
   }
 
   if (sourceNodeType === 'video') {
+    return targetNodeType === 'video' || targetNodeType === 'film';
+  }
+
+  // 影片节点产出的是一段视频，只能继续交给视频节点。
+  if (sourceNodeType === 'film') {
     return targetNodeType === 'video';
+  }
+
+  // 影片节点只收素材；视频与音频已在上面返回，这里只剩图片与文本。
+  if (targetNodeType === 'film') {
+    return sourceNodeType === 'image';
   }
 
   if (targetNodeType === 'audio') {
@@ -972,47 +988,51 @@ function getCanvasRecommendedNodeTypes(
 
   if (isUpstream) {
     if (sourceNodeType === 'note') {
-      return ['note', 'text', 'image', 'video', 'audio'];
+      return ['note', 'text', 'image', 'video', 'audio', 'film'];
     }
 
     if (sourceNodeType === 'image') {
-      return ['image', 'text', 'video', 'audio'];
+      return ['image', 'text', 'video', 'audio', 'film'];
     }
 
     if (sourceNodeType === 'video') {
-      return ['video', 'image', 'text', 'audio'];
+      return ['video', 'image', 'text', 'audio', 'film'];
     }
 
     if (sourceNodeType === 'audio') {
-      return ['text', 'image', 'video', 'audio'];
+      return ['text', 'image', 'video', 'audio', 'film'];
     }
 
     if (sourceNodeType === 'text') {
-      return ['text', 'image', 'video', 'audio'];
+      return ['text', 'image', 'video', 'audio', 'film'];
     }
   }
 
   if (sourceNodeType === 'image') {
-    return ['image', 'video', 'text', 'audio'];
+    return ['image', 'video', 'text', 'audio', 'film'];
   }
 
   if (sourceNodeType === 'audio') {
-    return ['video', 'text', 'image', 'audio'];
+    return ['video', 'text', 'image', 'audio', 'film'];
   }
 
   if (sourceNodeType === 'video') {
-    return ['video', 'image', 'text', 'audio'];
+    return ['video', 'image', 'text', 'audio', 'film'];
+  }
+
+  if (sourceNodeType === 'film') {
+    return ['video', 'film', 'image', 'text', 'audio'];
   }
 
   if (sourceNodeType === 'text') {
-    return ['image', 'video', 'audio', 'text'];
+    return ['image', 'video', 'audio', 'text', 'film'];
   }
 
   if (sourceNodeType === 'note') {
-    return ['note', 'text', 'image', 'video', 'audio'];
+    return ['note', 'text', 'image', 'video', 'audio', 'film'];
   }
 
-  return ['text', 'note', 'image', 'video', 'audio'];
+  return ['text', 'note', 'image', 'video', 'audio', 'film'];
 }
 
 function getCanvasMenuItemCompatibility(
@@ -1059,12 +1079,28 @@ function getCanvasConnectionDisabledReason(
     ? pendingConnection.sourceNodeType
     : nodeType;
 
-  if (sourceNodeType === 'video' && targetNodeType !== 'video') {
+  if (
+    sourceNodeType === 'video' &&
+    targetNodeType !== 'video' &&
+    targetNodeType !== 'film'
+  ) {
     return canvasT(t, 'runtime.videoOutputVideoOnly');
   }
 
-  if (sourceNodeType === 'audio' && targetNodeType !== 'video') {
+  if (
+    sourceNodeType === 'audio' &&
+    targetNodeType !== 'video' &&
+    targetNodeType !== 'film'
+  ) {
     return canvasT(t, 'runtime.audioOutputVideoOnly');
+  }
+
+  if (sourceNodeType === 'film' && targetNodeType !== 'video') {
+    return canvasT(t, 'runtime.filmOutputVideoOnly');
+  }
+
+  if (targetNodeType === 'film') {
+    return canvasT(t, 'runtime.filmTargetMediaOnly');
   }
 
   if (targetNodeType === 'audio' && sourceNodeType !== 'text') {
@@ -1122,6 +1158,14 @@ function getCanvasMenuItems(
         ? getCanvasConnectionDescription(t, pendingConnection, 'audio')
         : undefined,
       icon: AudioLines,
+    },
+    film: {
+      nodeType: 'film',
+      label: canvasT(t, 'common.filmNode'),
+      description: pendingConnection
+        ? getCanvasConnectionDescription(t, pendingConnection, 'film')
+        : undefined,
+      icon: Clapperboard,
     },
   };
 
@@ -1207,6 +1251,7 @@ function getCanvasReferenceItems(
     image: 0,
     video: 0,
     audio: 0,
+    film: 0,
   };
 
   for (const edge of graph.edges) {
@@ -1517,6 +1562,28 @@ function renderNodePreview(
     ) : (
       <div className="flex h-full min-h-[190px] cursor-grab items-center justify-center rounded-[20px] border border-dashed border-white/12 bg-white/[0.03] text-white/30">
         <AudioLines className="size-14" />
+      </div>
+    );
+  }
+
+  if (data.nodeType === 'film') {
+    return data.film?.url ? (
+      <div className="relative h-full cursor-grab overflow-hidden rounded-[20px] border border-white/8 bg-black">
+        <LazyVideo
+          src={getMediaDisplayUrl(data.film.url)}
+          controls
+          muted
+          playsInline
+          loadStrategy="idle-visible"
+          className="h-full w-full object-cover"
+        />
+      </div>
+    ) : (
+      <div className="flex h-full min-h-[190px] cursor-grab flex-col items-center justify-center gap-2 rounded-[20px] border border-dashed border-white/12 bg-white/[0.03] p-4 text-center text-white/30">
+        <Clapperboard className="size-12" />
+        <span className="text-xs leading-5 text-white/40">
+          {canvasT(t, 'film.cardPlaceholder')}
+        </span>
       </div>
     );
   }
@@ -3192,7 +3259,9 @@ function BaseCanvasNode({
   const previewAspectRatio =
     data.nodeType === 'image' || data.nodeType === 'video'
       ? getAspectRatioCssValue(data.aspectRatio)
-      : null;
+      : data.nodeType === 'film'
+        ? `${data.stageWidth} / ${data.stageHeight}`
+        : null;
   const iconToneClass =
     data.status === 'error'
       ? 'text-rose-200'
@@ -3614,6 +3683,8 @@ function CanvasStudioInner({
   const t = useCanvasTranslations();
   const reactFlow = useReactFlow<CanvasFlowNode, Edge>();
   const { user, fetchUserCredits, fetchUserInfo } = useAppContext();
+  const providerSettings = useProviderSettings();
+  const providerT = useTranslations('providerSettings');
   const hydrate = useCanvasStore((state) => state.hydrate);
   const nodes = useCanvasStore((state) => state.nodes);
   const edges = useCanvasStore((state) => state.edges);
@@ -3702,12 +3773,24 @@ function CanvasStudioInner({
   const selectedNodes = nodes.filter((node) => node.selected);
   const selectedNode = selectedNodes.length === 1 ? selectedNodes[0] : null;
   const selectedNodeData = selectedNode?.data || null;
+  const selectedProviderConfig = selectedNodeData &&
+    (selectedNodeData.nodeType === 'text' || selectedNodeData.nodeType === 'image' || selectedNodeData.nodeType === 'video')
+    ? providerSettings[selectedNodeData.nodeType] : undefined;
+  const usesExternalProvider = Boolean(selectedProviderConfig && selectedProviderConfig.provider !== 'cyberbara');
+  const usesConfiguredModel = usesExternalProvider || Boolean(selectedProviderConfig?.model.trim());
+  const configuredModelLabel = selectedProviderConfig ? providerT('generation.activeModel', {
+    provider: selectedProviderConfig.provider,
+    model: selectedProviderConfig.model || providerT('generation.modelRequired'),
+  }) : '';
   const selectedCount =
     nodes.filter((node) => node.selected).length +
     edges.filter((edge) => edge.selected).length;
   const selectedDescriptor =
-    selectedNode && selectedNode.data.nodeType !== 'note'
-      ? buildCanvasNodeTaskDescriptor(graph, selectedNode.id)
+    selectedNode &&
+    selectedNode.data.nodeType !== 'note' &&
+    // 影片节点走本地引擎，不参与生成描述符，否则它的守卫会被当成执行错误横幅显示。
+    selectedNode.data.nodeType !== 'film'
+      ? buildCanvasNodeTaskDescriptor(graph, selectedNode.id, selectedProviderConfig)
       : null;
   const selectedReferences = selectedNode
     ? getCanvasReferenceItems(graph, selectedNode.id)
@@ -3720,7 +3803,7 @@ function CanvasStudioInner({
       ? getMediaInputMode(selectedNodeData)
       : null;
   const shouldDisableMjImageReferenceTokens =
-    selectedNodeData?.nodeType === 'image' &&
+    !usesExternalProvider && selectedNodeData?.nodeType === 'image' &&
     isMidjourneyCanvasImageModel(selectedNodeData.model);
   const selectedNodeModelOptions =
     selectedNodeData && selectedNode
@@ -3759,7 +3842,7 @@ function CanvasStudioInner({
   const remainingCredits = user?.credits?.remainingCredits ?? 0;
 
   useEffect(() => {
-    if (!selectedNode || !selectedNodeData) {
+    if (!selectedNode || !selectedNodeData || usesConfiguredModel) {
       return;
     }
 
@@ -3823,11 +3906,13 @@ function CanvasStudioInner({
     selectedVideoAspectRatioOptions,
     selectedVideoResolutionOptions,
     selectedVideoDurationOptions,
+    usesConfiguredModel,
     updateNodeData,
   ]);
 
   const selectedGenerateCreditQuote = useMemo(() => {
     if (
+      usesExternalProvider ||
       !selectedNode ||
       !selectedNodeData ||
       selectedMediaMode !== 'generate' ||
@@ -3860,13 +3945,14 @@ function CanvasStudioInner({
     selectedMediaMode,
     selectedNode,
     selectedNodeData,
+    usesExternalProvider,
   ]);
   const selectedGenerateCredits =
     selectedGenerateCreditQuote?.credits ??
     selectedNodeData?.costCredits ??
     null;
   const shouldShowSelectedCredits =
-    selectedMediaMode === 'generate' &&
+    !usesExternalProvider && selectedMediaMode === 'generate' &&
     selectedNodeData &&
     (selectedNodeData.nodeType === 'image' ||
       selectedNodeData.nodeType === 'video' ||
@@ -4279,6 +4365,17 @@ function CanvasStudioInner({
         />
       ),
       audio: (props: NodeProps<CanvasFlowNode>) => (
+        <BaseCanvasNode
+          {...props}
+          onPreviewImage={setImagePreview}
+          onTriggerConnectionMenu={handleNodeConnectionMenu}
+          expandedImagePickerNodeId={expandedImagePickerNodeId}
+          onToggleImagePicker={handleToggleNodeImagePicker}
+          onSelectImageOutput={handleNodeImageOutputSelect}
+          onSelectVideoOutput={handleNodeVideoOutputSelect}
+        />
+      ),
+      film: (props: NodeProps<CanvasFlowNode>) => (
         <BaseCanvasNode
           {...props}
           onPreviewImage={setImagePreview}
@@ -5290,7 +5387,7 @@ function CanvasStudioInner({
         });
       }
     }
-  }, [nodes]);
+  }, [nodes, providerSettings]);
 
   const handleExecuteSelectedNode = async () => {
     if (!selectedNode || !selectedNodeData) {
@@ -6324,6 +6421,16 @@ function CanvasStudioInner({
                 >
                   <AudioLines className="size-4" />
                 </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  onClick={() => handleAddNode('film')}
+                  disabled={conflictDetected}
+                  className="rounded-2xl text-white/75 hover:bg-white/10 hover:text-white"
+                  title={canvasT(t, 'studio.addFilm')}
+                >
+                  <Clapperboard className="size-4" />
+                </Button>
               </div>
             </div>
           </Panel>
@@ -6473,7 +6580,9 @@ function CanvasStudioInner({
 
                       <div className="space-y-3 rounded-[22px] border border-white/10 bg-black/40 p-3">
                         <div className="space-y-2">
-                          <Select
+                          {usesConfiguredModel ? (
+                            <p className="break-words text-sm text-muted-foreground">{configuredModelLabel}</p>
+                          ) : <Select
                             value={selectedNodeData.model}
                             onValueChange={(value) =>
                               handleSelectedNodeChange({
@@ -6503,7 +6612,7 @@ function CanvasStudioInner({
                                 </SelectItem>
                               ))}
                             </SelectContent>
-                          </Select>
+                          </Select>}
                         </div>
 
                         <Button
@@ -6550,6 +6659,17 @@ function CanvasStudioInner({
                       </div>
                     </div>
                   </div>
+                ) : selectedNodeData.nodeType === 'film' ? (
+                  <FilmNodePanel
+                    canvasId={initialCanvas.id}
+                    nodeId={selectedNode.id}
+                    nodeData={selectedNodeData}
+                    executing={executingNodeId === selectedNode.id}
+                    onChange={handleSelectedNodeChange}
+                    onServerPatch={handleNodePatch}
+                    onRun={() => void handleExecuteSelectedNode()}
+                    t={t}
+                  />
                 ) : selectedNodeData.nodeType === 'note' ? (
                   <div className="rounded-[22px] border border-amber-200/12 bg-amber-200/[0.05] p-3 text-sm leading-6 text-white/70">
                     {canvasT(t, 'studio.noteEditorHint')}
@@ -6557,14 +6677,17 @@ function CanvasStudioInner({
                 ) : selectedNodeData.nodeType === 'audio' ? (
                   <div className="space-y-3">
                     <Tabs
-                      value={selectedMediaMode || 'generate'}
+                      value={selectedMediaMode || 'upload'}
                       onValueChange={handleSelectedMediaModeChange}
                     >
                       <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                         <TabsList className="border-white/10 bg-black/35 text-white/55">
+                          {/* 本地壳没有音频生成链路，生成入口置灰并说明原因。 */}
                           <TabsTrigger
                             value="generate"
-                            className="data-[state=active]:bg-white data-[state=active]:text-black"
+                            disabled
+                            title={canvasT(t, 'studio.audioGenerateUnavailable')}
+                            className="data-[state=active]:bg-white data-[state=active]:text-black disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             {canvasT(t, 'studio.modeGenerate')}
                           </TabsTrigger>
@@ -6843,7 +6966,9 @@ function CanvasStudioInner({
                             />
                             <div className="grid grid-cols-[minmax(0,1fr)_minmax(220px,300px)] gap-3">
                               <div className="min-w-0 space-y-2">
-                                <Select
+                                {usesConfiguredModel ? (
+                                  <p className="break-words text-sm text-muted-foreground">{configuredModelLabel}</p>
+                                ) : <Select
                                   value={selectedNodeData.model}
                                   onValueChange={(value) =>
                                     selectedNodeData.nodeType === 'image'
@@ -6873,10 +6998,10 @@ function CanvasStudioInner({
                                       </SelectItem>
                                     ))}
                                   </SelectContent>
-                                </Select>
+                                </Select>}
                               </div>
 
-                              <DropdownMenu
+                              {!usesExternalProvider ? <DropdownMenu
                                 modal={false}
                                 open={isMediaSettingsOpen}
                                 onOpenChange={setIsMediaSettingsOpen}
@@ -7187,7 +7312,7 @@ function CanvasStudioInner({
                                     </div>
                                   )}
                                 </DropdownMenuContent>
-                              </DropdownMenu>
+                              </DropdownMenu> : <p className="text-xs text-muted-foreground">{providerT('generation.options')} · {providerT('generation.editSettings')}</p>}
                             </div>
                           </div>
 
@@ -7336,6 +7461,14 @@ function CanvasStudioInner({
                 >
                   <AudioLines />
                   {canvasT(t, 'studio.addAudio')}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => handleAddNode('film')}
+                  className="rounded-full border-white/15 bg-white/5 text-white hover:bg-white/10 hover:text-white"
+                >
+                  <Clapperboard />
+                  {canvasT(t, 'studio.addFilm')}
                 </Button>
               </div>
             </div>

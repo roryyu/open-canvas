@@ -7,6 +7,8 @@ const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
 export async function POST(request: Request) {
   try {
     const settings = await readProviderSettingsFromCookie();
+    // 先 clone 再读：uploadCanvasMedia 会消费原请求体，之后再 clone 就拿不到 durationSec 了。
+    const formCopy = request.clone();
     const file = await uploadCanvasMedia({
       request,
       mediaType: 'video',
@@ -16,7 +18,7 @@ export async function POST(request: Request) {
 
     let durationSec: number | null = null;
     try {
-      const formData = await request.clone().formData();
+      const formData = await formCopy.formData();
       const value = Number(formData.get('durationSec'));
       durationSec = Number.isFinite(value) && value > 0 ? value : null;
     } catch {

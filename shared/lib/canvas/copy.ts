@@ -2,7 +2,7 @@ export const CANVAS_LOCALES = ['en', 'zh'] as const;
 
 export type CanvasLocale = (typeof CANVAS_LOCALES)[number];
 
-type CanvasNodeType = 'text' | 'note' | 'image' | 'audio' | 'video';
+type CanvasNodeType = 'text' | 'note' | 'image' | 'audio' | 'video' | 'film';
 
 export const DEFAULT_NODE_COPY: Record<
   CanvasLocale,
@@ -40,6 +40,10 @@ export const DEFAULT_NODE_COPY: Record<
       title: 'Video Node',
       subtitle: 'For timeline output, motion references, or generated video.',
     },
+    film: {
+      title: 'Film Node',
+      subtitle: 'Cut upstream footage, stills and sound into a finished video.',
+    },
     untitledCanvas: 'Untitled Canvas',
     untitledCanvasNumber: 'Untitled Canvas {index}',
     untitledNode: 'Untitled Node',
@@ -65,6 +69,10 @@ export const DEFAULT_NODE_COPY: Record<
     video: {
       title: '视频节点',
       subtitle: '用于时间线输出、运动参考或生成视频。',
+    },
+    film: {
+      title: '影片节点',
+      subtitle: '把上游视频、图片与声音剪成成片。',
     },
     untitledCanvas: '未命名画布',
     untitledCanvasNumber: '未命名画布 {index}',

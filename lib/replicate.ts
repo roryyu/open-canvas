@@ -1,3 +1,5 @@
+import { normalizeProviderBaseUrl } from '@/lib/provider-settings';
+
 function getReplicateHeaders(apiToken: string) {
   const normalizedApiToken = apiToken.trim();
   if (!normalizedApiToken) {
@@ -54,7 +56,9 @@ function normalizeReplicateInput({
       'first_frame_image',
       'input_video',
     ];
-    const hasMediaKey = inputMediaKeys.some((key) => parsedInput[key] !== undefined);
+    const hasMediaKey = inputMediaKeys.some(
+      (key) => parsedInput[key] !== undefined
+    );
 
     if (!hasMediaKey) {
       if (mediaKind === 'video') {
@@ -74,14 +78,6 @@ function normalizeReplicateOutput(prediction: {
   error?: string | null;
   id: string;
 }) {
-  if (prediction.status === 'failed') {
-    throw new Error(prediction.error || 'Replicate prediction failed');
-  }
-
-  if (prediction.status === 'canceled') {
-    throw new Error('Replicate prediction was canceled');
-  }
-
   const output = prediction.output;
   if (typeof output === 'string') {
     return output;
@@ -99,6 +95,7 @@ function normalizeReplicateOutput(prediction: {
 
 export async function createReplicatePrediction({
   apiToken,
+  baseUrl = 'https://api.replicate.com/v1',
   model,
   prompt,
   inputJson,
@@ -106,6 +103,7 @@ export async function createReplicatePrediction({
   mediaKind,
 }: {
   apiToken: string;
+  baseUrl?: string;
   model: string;
   prompt: string;
   inputJson: string;
@@ -124,14 +122,25 @@ export async function createReplicatePrediction({
     mediaKind,
   });
 
-  const response = await fetch('https://api.replicate.com/v1/predictions', {
-    method: 'POST',
-    headers: getReplicateHeaders(apiToken),
-    body: JSON.stringify({
-      model: normalizedModel,
-      input,
-    }),
-  });
+  const match = /^([\w.-]+)\/([\w.-]+)(?::([a-f0-9]+))?$/.exec(normalizedModel);
+  if (!match) {
+    throw new Error(
+      'Replicate 模型格式应为 owner/name 或 owner/name:version。'
+    );
+  }
+  const [, owner, name, version] = match;
+  const endpoint = version
+    ? '/predictions'
+    : `/models/${owner}/${name}/predictions`;
+  const response = await fetch(
+    `${normalizeProviderBaseUrl(baseUrl)}${endpoint}`,
+    {
+      method: 'POST',
+      redirect: 'error',
+      headers: getReplicateHeaders(apiToken),
+      body: JSON.stringify(version ? { version, input } : { input }),
+    }
+  );
 
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
@@ -153,20 +162,30 @@ export async function createReplicatePrediction({
     predictionId: prediction.id,
     status: prediction.status || 'starting',
     outputMediaUrl:
-      prediction.status === 'succeeded' ? normalizeReplicateOutput(prediction) : '',
+      prediction.status === 'succeeded'
+        ? normalizeReplicateOutput(prediction)
+        : '',
+    errorMessage:
+      prediction.error ||
+      (prediction.status === 'canceled'
+        ? 'Replicate prediction was canceled'
+        : ''),
   };
 }
 
 export async function queryReplicatePrediction({
   apiToken,
+  baseUrl = 'https://api.replicate.com/v1',
   predictionId,
 }: {
   apiToken: string;
+  baseUrl?: string;
   predictionId: string;
 }) {
   const response = await fetch(
-    `https://api.replicate.com/v1/predictions/${predictionId}`,
+    `${normalizeProviderBaseUrl(baseUrl)}/predictions/${encodeURIComponent(predictionId)}`,
     {
+      redirect: 'error',
       headers: getReplicateHeaders(apiToken),
     }
   );
@@ -191,8 +210,12 @@ export async function queryReplicatePrediction({
     predictionId: prediction.id,
     status: prediction.status || 'starting',
     outputMediaUrl:
-      prediction.status === 'succeeded' ? normalizeReplicateOutput(prediction) : '',
+      prediction.status === 'succeeded'
+        ? normalizeReplicateOutput(prediction)
+        : '',
     errorMessage:
-      prediction.status === 'failed' ? prediction.error || 'Replicate prediction failed' : '',
+      prediction.status === 'failed'
+        ? prediction.error || 'Replicate prediction failed'
+        : '',
   };
 }

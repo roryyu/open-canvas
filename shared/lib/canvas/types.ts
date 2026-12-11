@@ -1,4 +1,8 @@
 import type { AICreditScene } from '@/shared/lib/ai-credit-rules';
+import type {
+  CanvasFilmProject,
+  FilmExportRequest,
+} from '@/shared/lib/film/types';
 import {
   getDefaultCanvasNodeCopy,
   normalizeCanvasSoundKey,
@@ -8,7 +12,13 @@ import {
   normalizeCanvasVideoSettingsForModel,
 } from '@/shared/lib/canvas/model-options';
 
-export type CanvasNodeType = 'text' | 'note' | 'image' | 'video' | 'audio';
+export type CanvasNodeType =
+  | 'text'
+  | 'note'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'film';
 export type CanvasNodeStatus =
   | 'idle'
   | 'queued'
@@ -23,7 +33,12 @@ export type CanvasRunStatus =
   | 'failed'
   | 'canceled';
 export type CanvasTextScene = 'text-to-text' | 'image-to-text';
-export type CanvasExecutionScene = AICreditScene | CanvasTextScene;
+/** 影片节点的执行场景：本地引擎渲染，不走生成提供方。 */
+export type CanvasFilmScene = 'film-export';
+export type CanvasExecutionScene =
+  | AICreditScene
+  | CanvasTextScene
+  | CanvasFilmScene;
 export type CanvasMediaSource = 'generated' | 'uploaded';
 export type CanvasMediaInputMode = 'generate' | 'upload';
 export type CanvasImageSceneMode = 'auto' | 'text-to-image' | 'image-to-image';
@@ -39,6 +54,7 @@ export const DEFAULT_CANVAS_NODE_MODEL: Record<CanvasNodeType, string> = {
   image: 'nano-banana-pro',
   video: 'seedance-2-fast-stable',
   audio: 'suno-sound-v5',
+  film: 'openfilm-studio',
 };
 
 export interface CanvasViewport {
@@ -116,12 +132,30 @@ export interface CanvasAudioNodeData extends CanvasNodeBaseData {
   soundKey: string;
 }
 
+/**
+ * 影片节点：把上游素材剪成成片。剪辑本身在 OpenFilm Studio 里做，
+ * 画布只保存项目引用、导出参数与成片产物。
+ */
+export interface CanvasFilmNodeData extends CanvasNodeBaseData {
+  nodeType: 'film';
+  film: CanvasNodeMedia | null;
+  filmHistory: CanvasNodeMedia[];
+  selectedFilmIndex: number;
+  project: CanvasFilmProject | null;
+  stageWidth: number;
+  stageHeight: number;
+  exportCodec: FilmExportRequest['codec'];
+  exportFps: string;
+  exportJobId: string | null;
+}
+
 export type CanvasNodeData =
   | CanvasTextNodeData
   | CanvasNoteNodeData
   | CanvasImageNodeData
   | CanvasVideoNodeData
-  | CanvasAudioNodeData;
+  | CanvasAudioNodeData
+  | CanvasFilmNodeData;
 
 export interface SerializedCanvasNode {
   id: string;
@@ -221,6 +255,11 @@ export interface CanvasNodePatch {
   videoHistory?: CanvasNodeMedia[];
   selectedVideoIndex?: number;
   audio?: CanvasNodeMedia | null;
+  film?: CanvasNodeMedia | null;
+  filmHistory?: CanvasNodeMedia[];
+  selectedFilmIndex?: number;
+  filmProject?: CanvasFilmProject | null;
+  filmExportJobId?: string | null;
 }
 
 export interface CanvasNodeRunRecord {
@@ -337,6 +376,26 @@ function normalizeCanvasMedia(value: unknown): CanvasNodeMedia | null {
     thumbnailUrl: normalizeCanvasNullableText(record.thumbnailUrl),
     durationSec: normalizeCanvasNumber(record.durationSec),
     size: normalizeCanvasNumber(record.size),
+  };
+}
+
+function normalizeCanvasFilmProject(value: unknown): CanvasFilmProject | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+
+  const record = value as Record<string, unknown>;
+  const projectId =
+    typeof record.projectId === 'string' ? record.projectId.trim() : '';
+  const projectPath = typeof record.path === 'string' ? record.path.trim() : '';
+  if (!projectId || !projectPath) {
+    return null;
+  }
+
+  return {
+    projectId,
+    path: projectPath,
+    name: normalizeCanvasText(record.name, projectId),
   };
 }
 
@@ -489,10 +548,36 @@ export function createDefaultCanvasNodeData(
       lastScene: null,
       costCredits: null,
       audio: null,
-      inputMode: 'generate',
+      // 本地壳没有音频生成提供方，音频节点只走上传。
+      inputMode: 'upload',
       soundLoop: false,
       soundTempo: '',
       soundKey: 'Any',
+    };
+  }
+
+  if (nodeType === 'film') {
+    return {
+      title: defaults.title,
+      subtitle: defaults.subtitle,
+      nodeType,
+      prompt: '',
+      model: DEFAULT_CANVAS_NODE_MODEL.film,
+      status: 'idle',
+      errorMessage: null,
+      lastRunId: null,
+      lastCompletedAt: null,
+      lastScene: null,
+      costCredits: null,
+      film: null,
+      filmHistory: [],
+      selectedFilmIndex: 0,
+      project: null,
+      stageWidth: 1920,
+      stageHeight: 1080,
+      exportCodec: 'h264',
+      exportFps: '30',
+      exportJobId: null,
     };
   }
 
@@ -656,11 +741,50 @@ export function normalizeCanvasNodeData(
     };
   }
 
+  if (nodeType === 'film') {
+    const filmHistory = normalizeCanvasMediaArray(record.filmHistory);
+    const normalizedFilm = normalizeCanvasMedia(record.film);
+    const matchingIndex =
+      normalizedFilm && filmHistory.length > 0
+        ? filmHistory.findIndex((item) => item.url === normalizedFilm.url)
+        : -1;
+    const selectedFilmIndex = normalizeCanvasImageOutputIndex(
+      record.selectedFilmIndex,
+      filmHistory.length,
+      matchingIndex >= 0 ? matchingIndex : 0
+    );
+    const stageWidth = Number(record.stageWidth);
+    const stageHeight = Number(record.stageHeight);
+    const fps = Number(record.exportFps);
+
+    return {
+      ...base,
+      nodeType,
+      film: filmHistory[selectedFilmIndex] || normalizedFilm,
+      filmHistory,
+      selectedFilmIndex,
+      project: normalizeCanvasFilmProject(record.project),
+      stageWidth:
+        Number.isFinite(stageWidth) && stageWidth >= 16 ? stageWidth : 1920,
+      stageHeight:
+        Number.isFinite(stageHeight) && stageHeight >= 16 ? stageHeight : 1080,
+      exportCodec:
+        record.exportCodec === 'hevc' ||
+        record.exportCodec === 'vp9' ||
+        record.exportCodec === 'prores4444'
+          ? record.exportCodec
+          : 'h264',
+      exportFps:
+        Number.isFinite(fps) && fps > 0 && fps <= 240 ? String(fps) : '30',
+      exportJobId: normalizeCanvasNullableText(record.exportJobId),
+    };
+  }
+
   return {
     ...base,
     nodeType,
     audio: normalizeCanvasMedia(record.audio),
-    inputMode: record.inputMode === 'upload' ? 'upload' : 'generate',
+    inputMode: 'upload',
     soundLoop: record.soundLoop === true,
     soundTempo: normalizeCanvasText(record.soundTempo),
     soundKey: normalizeCanvasSoundKey(record.soundKey),
@@ -778,6 +902,44 @@ export function applyCanvasNodePatchToData(
     };
   }
 
+  if (data.nodeType === 'film') {
+    const nextFilmHistory =
+      patch.filmHistory === undefined
+        ? data.filmHistory
+        : mergeCanvasMediaHistory(data.filmHistory, patch.filmHistory);
+    const patchedFilm = patch.film === undefined ? data.film : patch.film;
+    const patchedFilmIndex = patchedFilm
+      ? nextFilmHistory.findIndex((item) => item.url === patchedFilm.url)
+      : -1;
+    const nextSelectedFilmIndex = normalizeCanvasImageOutputIndex(
+      patchedFilmIndex >= 0
+        ? patchedFilmIndex
+        : patch.selectedFilmIndex === undefined
+          ? data.selectedFilmIndex
+          : patch.selectedFilmIndex,
+      nextFilmHistory.length,
+      data.selectedFilmIndex
+    );
+
+    return {
+      ...nextBase,
+      nodeType: data.nodeType,
+      film: nextFilmHistory[nextSelectedFilmIndex] || patchedFilm,
+      filmHistory: nextFilmHistory,
+      selectedFilmIndex: nextSelectedFilmIndex,
+      project:
+        patch.filmProject === undefined ? data.project : patch.filmProject,
+      stageWidth: data.stageWidth,
+      stageHeight: data.stageHeight,
+      exportCodec: data.exportCodec,
+      exportFps: data.exportFps,
+      exportJobId:
+        patch.filmExportJobId === undefined
+          ? data.exportJobId
+          : patch.filmExportJobId,
+    };
+  }
+
   return {
     ...nextBase,
     nodeType: data.nodeType,
@@ -861,6 +1023,23 @@ function resetCanvasNodeRuntimeState(data: CanvasNodeData): CanvasNodeData {
     };
   }
 
+  if (data.nodeType === 'film') {
+    return {
+      ...nextBase,
+      nodeType: data.nodeType,
+      film: data.film,
+      filmHistory: data.filmHistory,
+      selectedFilmIndex: data.selectedFilmIndex,
+      // 项目目录按「画布 + 节点」归属，快照不能带着原节点的项目走。
+      project: null,
+      stageWidth: data.stageWidth,
+      stageHeight: data.stageHeight,
+      exportCodec: data.exportCodec,
+      exportFps: data.exportFps,
+      exportJobId: null,
+    };
+  }
+
   return {
     ...nextBase,
     nodeType: data.nodeType,
@@ -872,13 +1051,26 @@ function resetCanvasNodeRuntimeState(data: CanvasNodeData): CanvasNodeData {
   };
 }
 
+/**
+ * 复制 / 粘贴节点时去掉只属于原节点的实例引用。
+ * 影片项目目录按「画布 + 节点」归属，副本必须重新建项目，否则两个节点会写同一份剪辑。
+ */
+export function stripCanvasNodeInstanceRefs(data: CanvasNodeData): CanvasNodeData {
+  if (data.nodeType === 'film') {
+    return { ...data, project: null, exportJobId: null };
+  }
+
+  return data;
+}
+
 function isCanvasNodeType(value: unknown): value is CanvasNodeType {
   return (
     value === 'text' ||
     value === 'note' ||
     value === 'image' ||
     value === 'video' ||
-    value === 'audio'
+    value === 'audio' ||
+    value === 'film'
   );
 }
 

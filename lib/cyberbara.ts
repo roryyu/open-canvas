@@ -1,3 +1,5 @@
+import { normalizeProviderBaseUrl } from '@/lib/provider-settings';
+
 const DEFAULT_CYBERBARA_BASE_URL = 'https://cyberbara.com';
 const DEFAULT_CYBERBARA_TEXT_BASE_URL = 'https://api.kie.ai';
 
@@ -17,7 +19,7 @@ function getCyberbaraBaseUrl(baseUrl: string) {
   const normalizedBaseUrl = baseUrl.trim() || DEFAULT_CYBERBARA_BASE_URL;
 
   try {
-    return new URL(normalizedBaseUrl).toString().replace(/\/$/, '');
+    return normalizeProviderBaseUrl(normalizedBaseUrl);
   } catch {
     throw new Error('Cyberbara base URL must be a valid URL');
   }
@@ -77,6 +79,7 @@ async function cyberbaraJsonRequest<T>({
 }): Promise<T> {
   const response = await fetch(`${getCyberbaraBaseUrl(baseUrl)}${path}`, {
     method,
+    redirect: 'error',
     headers: {
       ...getCyberbaraHeaders(apiKey),
       Accept: 'application/json',
@@ -190,7 +193,7 @@ function normalizeCyberbaraTaskOutput(task: {
   return videoUrl || '';
 }
 
-function mapCyberbaraTaskStatus(status: string | undefined) {
+function mapCyberbaraTaskStatus(status: string | undefined): 'success' | 'error' | 'running' {
   if (status === 'success') {
     return 'success';
   }
@@ -243,6 +246,7 @@ export async function createCyberbaraGeneration({
       task_id: string;
       status?: string;
       media_type?: string;
+      output?: { images?: unknown[]; videos?: unknown[] };
     };
   }>({
     apiKey,
@@ -263,7 +267,7 @@ export async function createCyberbaraGeneration({
   return {
     predictionId: payload.data.task_id,
     status: mapCyberbaraTaskStatus(payload.data.status),
-    outputMediaUrl: '',
+    outputMediaUrl: normalizeCyberbaraTaskOutput({ ...payload.data, media_type: nodeType }),
   };
 }
 
@@ -291,7 +295,7 @@ export async function queryCyberbaraTask({
   }>({
     apiKey,
     baseUrl,
-    path: `/api/v1/tasks/${taskId}`,
+    path: `/api/v1/tasks/${encodeURIComponent(taskId)}`,
   });
 
   const task = payload.data.task;
@@ -364,12 +368,14 @@ export async function uploadCyberbaraMedia({
 
 export async function runCyberbaraText({
   apiKey,
+  baseUrl = DEFAULT_CYBERBARA_TEXT_BASE_URL,
   model,
   prompt,
   contextText,
   imageUrls,
 }: {
   apiKey: string;
+  baseUrl?: string;
   model: string;
   prompt: string;
   contextText: string[];
@@ -400,9 +406,10 @@ export async function runCyberbaraText({
     .join('\n\n');
 
   const response = await fetch(
-    `${DEFAULT_CYBERBARA_TEXT_BASE_URL}/${normalizedModel}/v1/chat/completions`,
+    `${normalizeProviderBaseUrl(baseUrl)}/${encodeURIComponent(normalizedModel)}/v1/chat/completions`,
     {
       method: 'POST',
+      redirect: 'error',
       headers: {
         Authorization: `Bearer ${normalizedApiKey}`,
         'Content-Type': 'application/json',

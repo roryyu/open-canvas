@@ -1,4 +1,6 @@
 import { AIMediaType, AITaskStatus } from '@/extensions/ai/types';
+import { parseProviderInput } from '@/lib/provider-settings';
+import type { GenerationProviderConfig } from '@/lib/types';
 import type { AICreditScene } from '@/shared/lib/ai-credit-rules';
 import {
   shouldSendCanvasVideoAspectRatio,
@@ -788,7 +790,8 @@ export function buildCanvasMediaTaskDescriptor(
 
 export function buildCanvasNodeTaskDescriptor(
   graph: SerializedCanvasGraph,
-  nodeId: string
+  nodeId: string,
+  config?: GenerationProviderConfig
 ):
   | CanvasTextTaskDescriptor
   | CanvasMediaTaskDescriptor
@@ -803,10 +806,51 @@ export function buildCanvasNodeTaskDescriptor(
   }
 
   const nodeData = normalizeCanvasNodeData(node.type, node.data);
+  if (nodeData.nodeType === 'film') {
+    return {
+      ok: false,
+      code: 'invalid_scene',
+      message: '影片节点由本地影片引擎执行，不走生成提供方。',
+    };
+  }
   const inputs = resolveCanvasNodeInputs(graph, nodeId);
+  if (config?.model.trim()) nodeData.model = config.model.trim();
+  if (config && config.provider !== 'cyberbara' && !config.model.trim()) {
+    return { ok: false, code: 'invalid_model', message: '请在提供方设置中填写模型 ID。' };
+  }
 
   if (nodeData.nodeType === 'text' || nodeData.nodeType === 'note') {
     return buildCanvasTextTaskDescriptor(nodeData, inputs);
+  }
+
+  if (config && config.provider !== 'cyberbara') {
+    if (nodeData.nodeType === 'audio') {
+      return { ok: false, code: 'invalid_scene', message: '暂不支持音频生成。' };
+    }
+    // 外部模型不经过 Cyberbara 模型目录或参数转换。
+    const externalInputs = {
+      ...inputs,
+      imageInputs: [...inputs.imageInputs, ...inputs.styleReferenceInputs, ...inputs.omniReferenceInputs],
+      styleReferenceInputs: [],
+      omniReferenceInputs: [],
+    };
+    const unsupported = getCanvasUnsupportedInputMessage(nodeData.nodeType, externalInputs);
+    if (unsupported) return { ok: false, code: 'unsupported_input_type', message: unsupported };
+    const prompt = composeCanvasPrompt({ prompt: nodeData.prompt, inputs: externalInputs });
+    if (!prompt) return { ok: false, code: 'prompt_required', message: '需要填写提示词，或至少连接一个文本上下文。' };
+    let options: Record<string, unknown>;
+    try { options = parseProviderInput(config.inputJson); } catch {
+      return { ok: false, code: 'invalid_scene', message: '提供方模型参数不是有效的 JSON 对象。' };
+    }
+    return {
+      kind: 'media',
+      mediaType: nodeData.nodeType === 'image' ? AIMediaType.IMAGE : AIMediaType.VIDEO,
+      publicModel: nodeData.model,
+      provider: config.provider,
+      model: nodeData.model,
+      scene: inferCanvasExecutionScene(nodeData.nodeType, externalInputs) as AICreditScene,
+      prompt, options, inputs: externalInputs,
+    };
   }
 
   return buildCanvasMediaTaskDescriptor(nodeData, inputs);

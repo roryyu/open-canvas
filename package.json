@@ -9,6 +9,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "test": "tsx --test tests/*.test.ts",
     "cf:build": "opennextjs-cloudflare build",
     "cf:preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "cf:deploy": "NEXT_PUBLIC_APP_URL='https://open-canvas.cyberbara.com' opennextjs-cloudflare build && wrangler deploy --minify"
@@ -46,6 +47,7 @@
     "eslint": "^9.37.0",
     "eslint-config-next": "15.5.7",
     "tailwindcss": "^4.1.12",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.2",
     "wrangler": "^4.105.0"
   }
